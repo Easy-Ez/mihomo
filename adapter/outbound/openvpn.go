@@ -35,6 +35,12 @@ type OpenVPN struct {
 	runCancel context.CancelFunc
 	runLock   *semaphore.Weighted
 	running   bool
+
+	reconnectMu       sync.Mutex
+	lastAutoReconnect time.Time
+	reconnectDelay    time.Duration
+	reconnectCooldown time.Duration
+	reconnectFn       func(context.Context) error
 }
 
 type OpenVPNOption struct {
@@ -428,18 +434,155 @@ func (o *OpenVPN) openPacketIO(ctx context.Context) (ovpn.PacketIO, error) {
 	}
 }
 
+const (
+	openVPNAutoReconnectDelay    = 2 * time.Second
+	openVPNAutoReconnectCooldown = 30 * time.Second
+	openVPNDefaultBgTimeout      = 30 * time.Second
+)
+
+func (o *OpenVPN) scheduleReconnect(reason string) {
+	if o.runCtx == nil || o.runCtx.Err() != nil {
+		return
+	}
+	delay := o.reconnectDelay
+	if delay <= 0 {
+		delay = openVPNAutoReconnectDelay
+	}
+	cooldown := o.reconnectCooldown
+	if cooldown <= 0 {
+		cooldown = openVPNAutoReconnectCooldown
+	}
+
+	now := time.Now()
+	o.reconnectMu.Lock()
+	if !o.lastAutoReconnect.IsZero() && now.Sub(o.lastAutoReconnect) < cooldown {
+		o.reconnectMu.Unlock()
+		log.Debugln("[OpenVPN](%s) skipping background reconnect (%s): cooldown active", o.name, reason)
+		return
+	}
+	o.lastAutoReconnect = now
+	o.reconnectMu.Unlock()
+
+	log.Infoln("[OpenVPN](%s) scheduling single background reconnect in %s (%s)", o.name, delay, reason)
+	go func() {
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-o.runCtx.Done():
+			return
+		}
+
+		timeout := openVPNDefaultBgTimeout
+		if o.option != nil && o.option.HandshakeTimeout > 0 {
+			timeout = time.Duration(o.option.HandshakeTimeout) * time.Second
+		}
+		bgCtx, cancel := context.WithTimeout(o.runCtx, timeout)
+		defer cancel()
+
+		var err error
+		if o.reconnectFn != nil {
+			err = o.reconnectFn(bgCtx)
+		} else {
+			_, _, err = o.run(bgCtx)
+		}
+		if err != nil {
+			if o.runCtx.Err() == nil {
+				log.Warnln("[OpenVPN](%s) background reconnect failed (will retry on next dial): %v", o.name, err)
+			}
+			return
+		}
+		log.Infoln("[OpenVPN](%s) background reconnect succeeded", o.name)
+	}()
+}
+
+func runOpenVPNPingLoop(
+	ctx context.Context,
+	pingInterval time.Duration,
+	sinceSend func() time.Duration,
+	writePing func(context.Context) error,
+	onPing func(idle time.Duration),
+	onErr func(error),
+) {
+	if pingInterval <= 0 {
+		return
+	}
+	jitter := pingInterval / 20
+	if jitter > 5*time.Millisecond {
+		jitter = 5 * time.Millisecond
+	}
+	timer := time.NewTimer(pingInterval)
+	defer timer.Stop()
+
+	for ctx.Err() == nil {
+		select {
+		case <-timer.C:
+			idle := sinceSend()
+			remaining := pingInterval - idle
+			if remaining > jitter {
+				timer.Reset(remaining)
+				continue
+			}
+			if err := writePing(ctx); err != nil {
+				if onErr != nil {
+					onErr(err)
+				}
+				return
+			}
+			if onPing != nil {
+				onPing(idle)
+			}
+			timer.Reset(pingInterval)
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+func runOpenVPNPingRestartLoop(
+	ctx context.Context,
+	pingRestart time.Duration,
+	sinceReceive func() time.Duration,
+	onTimeout func(idle time.Duration),
+) bool {
+	if pingRestart <= 0 {
+		return false
+	}
+	timer := time.NewTimer(pingRestart)
+	defer timer.Stop()
+
+	for ctx.Err() == nil {
+		select {
+		case <-timer.C:
+			idle := sinceReceive()
+			remaining := pingRestart - idle
+			if remaining <= 0 {
+				if onTimeout != nil {
+					onTimeout(idle)
+				}
+				return true
+			}
+			timer.Reset(remaining)
+		case <-ctx.Done():
+			return false
+		}
+	}
+	return false
+}
+
 func (o *OpenVPN) startPacketLoops(pingInterval, pingRestart time.Duration) {
 	runCtx, runCancel := context.WithCancel(o.runCtx)
 	client := o.client
 	tunDevice := o.tunDevice
 	var stopOnce sync.Once
-	stop := func() {
+	stop := func(autoReconnect bool, reason string) {
 		stopOnce.Do(func() {
 			runCancel()
 			_ = client.Close()
 			_ = tunDevice.Close()
 			_ = o.runLock.Acquire(context.Background(), 1)
-			if o.client == client {
+			isCurrent := o.client == client
+			if isCurrent {
 				o.client = nil
 				o.tunDevice = nil
 				o.running = false
@@ -447,11 +590,14 @@ func (o *OpenVPN) startPacketLoops(pingInterval, pingRestart time.Duration) {
 			o.runLock.Release(1)
 			if o.runCtx.Err() == nil {
 				log.Infoln("[OpenVPN](%s) session closed, will re-establish on next dial", o.name)
+				if autoReconnect && isCurrent && client.LastRekeyError() == nil {
+					o.scheduleReconnect(reason)
+				}
 			}
 		})
 	}
 	go func() {
-		defer stop()
+		defer stop(false, "")
 		buf := make([]byte, 64*1024)
 		bufs := [][]byte{buf}
 		sizes := []int{0}
@@ -473,12 +619,16 @@ func (o *OpenVPN) startPacketLoops(pingInterval, pingRestart time.Duration) {
 	}()
 
 	go func() {
-		defer stop()
+		autoReconnect := false
+		reason := ""
+		defer func() { stop(autoReconnect, reason) }()
 		for runCtx.Err() == nil {
 			packet, err := client.ReadIPPacket(runCtx)
 			if err != nil {
 				if errors.Is(err, ovpn.ErrRemoteExit) {
 					log.Warnln("[OpenVPN](%s) server closed the session (exit notify)", o.name)
+					autoReconnect = true
+					reason = "server exit notify"
 				} else if runCtx.Err() == nil && (errors.Is(err, net.ErrClosed) || errors.Is(err, os.ErrClosed)) {
 					log.Warnln("[OpenVPN](%s) OpenVPN link closed while reading packet: %v", o.name, err)
 				} else if !errors.Is(err, context.Canceled) && !errors.Is(err, net.ErrClosed) && !errors.Is(err, os.ErrClosed) {
@@ -497,48 +647,40 @@ func (o *OpenVPN) startPacketLoops(pingInterval, pingRestart time.Duration) {
 
 	if pingInterval > 0 {
 		go func() {
-			defer stop()
-			ticker := time.NewTicker(pingInterval)
-			defer ticker.Stop()
-			for runCtx.Err() == nil {
-				select {
-				case <-ticker.C:
-					if sinceSend := client.SinceSend(); sinceSend >= pingInterval {
-						if err := client.WritePing(runCtx); err != nil {
-							if !errors.Is(err, context.Canceled) && !errors.Is(err, net.ErrClosed) {
-								log.Warnln("[OpenVPN](%s) error writing ping packet: %v", o.name, err)
-							}
-							return
-						}
-						log.Debugln("[OpenVPN](%s) sent ping packet after %s idle", o.name, sinceSend.Round(time.Second))
+			defer stop(false, "")
+			runOpenVPNPingLoop(
+				runCtx,
+				pingInterval,
+				client.SinceSend,
+				client.WritePing,
+				func(sinceSend time.Duration) {
+					log.Debugln("[OpenVPN](%s) sent ping packet after %s idle", o.name, sinceSend.Round(time.Second))
+				},
+				func(err error) {
+					if !errors.Is(err, context.Canceled) && !errors.Is(err, net.ErrClosed) {
+						log.Warnln("[OpenVPN](%s) error writing ping packet: %v", o.name, err)
 					}
-				case <-runCtx.Done():
-					return
-				}
-			}
+				},
+			)
 		}()
 	}
 
 	if pingRestart > 0 {
 		go func() {
-			defer stop()
-			ticker := time.NewTicker(pingRestart)
-			defer ticker.Stop()
-			for runCtx.Err() == nil {
-				select {
-				case <-ticker.C:
-					if sinceReceive := client.SinceReceive(); sinceReceive >= pingRestart {
-						log.Warnln(
-							"[OpenVPN](%s) ping-restart timeout: no packet received for %s",
-							o.name,
-							sinceReceive.Round(time.Second),
-						)
-						return
-					}
-				case <-runCtx.Done():
-					return
-				}
-			}
+			timedOut := false
+			defer func() { stop(timedOut, "ping-restart timeout") }()
+			timedOut = runOpenVPNPingRestartLoop(
+				runCtx,
+				pingRestart,
+				client.SinceReceive,
+				func(sinceReceive time.Duration) {
+					log.Warnln(
+						"[OpenVPN](%s) ping-restart timeout: no packet received for %s",
+						o.name,
+						sinceReceive.Round(time.Second),
+					)
+				},
+			)
 		}()
 	}
 }

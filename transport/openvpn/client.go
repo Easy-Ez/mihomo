@@ -118,8 +118,10 @@ type Client struct {
 
 	writeSem *semaphore.Weighted
 
-	lastSendNano    atomic.Int64
-	lastReceiveNano atomic.Int64
+	lastSendNano       atomic.Int64
+	lastReceiveNano    atomic.Int64
+	lastDropLogNano    atomic.Int64
+	droppedDataPackets atomic.Uint64
 }
 
 func NewClient(config *ClientConfig, io PacketIO) (*Client, error) {
@@ -966,11 +968,13 @@ func (c *Client) ReadIPPacket(ctx context.Context) ([]byte, error) {
 		}
 		plain, err := c.decryptDataPacket(packet)
 		if err != nil {
+			c.logDataPacketDrop("decrypt", packet, err)
 			continue
 		}
 		c.markReceive()
 		plain, err = c.unframeInbound(plain)
 		if err != nil {
+			c.logDataPacketDrop("unframe", packet, err)
 			continue
 		}
 		if IsPingPacket(plain) {
@@ -987,6 +991,34 @@ func (c *Client) ReadIPPacket(ctx context.Context) ([]byte, error) {
 		}
 		return plain, nil
 	}
+}
+
+// dataDropLogInterval rate-limits debug logs for dropped inbound data packets.
+const dataDropLogInterval = 10 * time.Second
+
+func (c *Client) logDataPacketDrop(stage string, packet []byte, err error) {
+	c.droppedDataPackets.Add(1)
+	now := int64(time.Since(start))
+	last := c.lastDropLogNano.Load()
+	if last != 0 && time.Duration(now-last) < dataDropLogInterval {
+		return
+	}
+	if !c.lastDropLogNano.CompareAndSwap(last, now) {
+		return
+	}
+	total := c.droppedDataPackets.Swap(0)
+	var suppressed uint64
+	if total > 1 {
+		suppressed = total - 1
+	}
+	if len(packet) > 0 {
+		opcode, keyID := parseOpcodeKeyID(packet[0])
+		log.Debugln("[OpenVPN] dropped inbound data packet (%s): opcode=%s key-id=%d len=%d err=%v (suppressed=%d)",
+			stage, opcode, keyID, len(packet), err, suppressed)
+		return
+	}
+	log.Debugln("[OpenVPN] dropped inbound data packet (%s): len=0 err=%v (suppressed=%d)",
+		stage, err, suppressed)
 }
 
 // ErrRemoteExit is returned by ReadIPPacket when the server announces that
