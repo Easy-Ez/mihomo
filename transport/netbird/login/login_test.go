@@ -206,7 +206,7 @@ func (s *testServer) client(change func(*Options)) *Client {
 			}
 			return new(net.Dialer).DialContext(ctx, network, address)
 		},
-		TLSConfig: s.Client().Transport.(*http.Transport).TLSClientConfig.Clone(),
+		TLSConfig: func() *tls.Config { return s.Client().Transport.(*http.Transport).TLSClientConfig.Clone() },
 	}
 	if change != nil {
 		change(&options)
@@ -351,7 +351,7 @@ func TestLoginRequiresLoopbackCallback(t *testing.T) {
 
 func TestLoginVerifiesCertificate(t *testing.T) {
 	server := newTestServer(t)
-	err := server.client(func(options *Options) { options.TLSConfig = new(tls.Config) }).Login(context.Background(), server.authorizationURL())
+	err := server.client(func(options *Options) { options.TLSConfig = func() *tls.Config { return new(tls.Config) } }).Login(context.Background(), server.authorizationURL())
 	if err == nil || errors.Is(err, ErrRejected) || server.passwordPost != 0 {
 		t.Fatal(err)
 	}

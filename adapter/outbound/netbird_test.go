@@ -5,14 +5,19 @@ package outbound
 import (
 	"context"
 	"encoding/base64"
+	"encoding/pem"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/metacubex/mihomo/common/structure"
+	"github.com/metacubex/mihomo/component/ca"
 	C "github.com/metacubex/mihomo/constant"
 
 	"github.com/sagernet/sing-netbird"
@@ -132,6 +137,35 @@ func TestNetBirdStartsLazily(t *testing.T) {
 	_, err = outbound.DialContext(context.Background(), &C.Metadata{Host: "example.com", DstPort: 443})
 	require.ErrorIs(t, err, net.ErrClosed)
 	require.NoDirExists(t, outbound.option.StateDir)
+}
+
+// The configured CA certificates are only applied after all proxies were created.
+func TestNetBirdLoginTrustsCertificatesAddedLater(t *testing.T) {
+	var visited atomic.Bool
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		visited.Store(true)
+	}))
+	t.Cleanup(server.Close)
+	t.Cleanup(ca.ResetCertificate)
+	ca.ResetCertificate()
+
+	outbound, err := NewNetBird(NetBirdOption{
+		Name:          "nb",
+		ManagementURL: server.URL,
+		Username:      "user",
+		Password:      "password",
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = outbound.Close() })
+
+	ca.ResetCertificate()
+	certificate := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
+	require.NoError(t, ca.AddCertificate(string(certificate)))
+
+	// The empty page ends the login, but only after the certificate was accepted.
+	err = outbound.login.Login(context.Background(), server.URL+"/?redirect_uri="+url.QueryEscape("http://localhost:53000/"))
+	require.ErrorContains(t, err, "unexpected login page")
+	require.True(t, visited.Load())
 }
 
 func TestNetBirdStateDirectoryHasOneOwner(t *testing.T) {

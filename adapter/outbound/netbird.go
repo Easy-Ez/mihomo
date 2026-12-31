@@ -208,7 +208,7 @@ func NewNetBird(option NetBirdOption) (*NetBird, error) {
 			TOTPSecret:  option.TOTPSecret,
 			TrustedHost: managementURL.Hostname(),
 			DialContext: outbound.dialer.DialContext,
-			TLSConfig:   netBirdTLSConfig(),
+			TLSConfig:   netBirdTLSConfig,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("invalid netbird login: %w", err)
