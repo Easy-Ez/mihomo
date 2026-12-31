@@ -1436,6 +1436,42 @@ proxies: # socks5
     # routing-mark: 6666
     # ip-version: ipv4-prefer
 
+  # netbird（需要 with_gvisor 构建标签；首次有流量经过时才连接）
+  - name: "netbird"
+    type: netbird
+    management-url: https://netbird.example.com:443
+    # hostname: my-laptop # 上报的主机名，默认本机主机名
+    # state-dir: netbird # 保存设备密钥的目录，默认 netbird；一个目录对应一台设备，不能被多个节点共用
+    # 注册方式二选一；都不填时在日志里打印登录 URL，手动在浏览器打开
+    # setup-key: "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+    # 用账号密码在后台完成网页登录，仅支持与 management-url 同主机的 https Keycloak 登录页
+    # 密码或验证码被拒后会停止登录，直到重载配置，避免锁定账号
+    # username: "user"
+    # password: "pass"
+    # totp-secret: "JBSWY3DPEHPK3PXP" # 绑定 2FA 时的密钥（base32），不是 6 位验证码
+    # exit-node: "exit" # 使用的出口节点
+    # pre-shared-key: "" # base64，32 字节
+    # post-quantum: preferred # preferred / required，默认关闭
+    # mtu: 1280
+    # remote-dns-resolve: true # 在隧道内解析域名；填了 dns 用 dns，否则用服务端下发的 DNS
+    # dns: [10.0.0.53]
+    # ip-stack: # 同 wireguard 的 ip-stack
+    #   mode: gvisor
+    # 上报的设备信息，留空时读取本机真实值
+    # report-serial: ""
+    # report-mac: ""
+    # report-model: ""
+    # report-manufacturer: ""
+    # 上报的系统信息，留空时读取本机真实值，随系统升级自动变化
+    # report-os: darwin # darwin / linux / windows / android / ios / freebsd；和本机不同时，下面两个版本号不再读取本机的值，需要一并填写
+    # report-arch: arm64
+    # report-os-version: "15.5" # 版本号要加引号，否则 15.10 会变成 15.1
+    # report-kernel-version: "24.5.0"
+    # 上报的客户端标识，留空时为 mihomo 自身的名称和版本；client-netbird-version 是兼容的 NetBird 协议版本
+    # client-app-name: ""
+    # client-app-version: ""
+    # client-netbird-version: ""
+
   # openvpn
   - name: "openvpn"
     type: openvpn

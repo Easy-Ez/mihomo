@@ -223,6 +223,13 @@ func ParseProxy(mapping map[string]any, options ...ProxyOption) (C.Proxy, error)
 			break
 		}
 		proxy, err = outbound.NewEasyTier(*easyTierOption)
+	case "netbird":
+		netBirdOption := &outbound.NetBirdOption{BasicOption: basicOption}
+		err = decoder.Decode(mapping, netBirdOption)
+		if err != nil {
+			break
+		}
+		proxy, err = outbound.NewNetBird(*netBirdOption)
 	default:
 		return nil, fmt.Errorf("unsupport proxy type: %s", proxyType)
 	}
