@@ -44,7 +44,9 @@ type Options struct {
 	// TrustedHost is the only host name the login may visit and send credentials to.
 	TrustedHost string
 	DialContext func(ctx context.Context, network, address string) (net.Conn, error)
-	TLSConfig   *tls.Config
+	// TLSConfig is called for every login, because the trusted certificates may
+	// change after the client was created.
+	TLSConfig func() *tls.Config
 }
 
 type Client struct {
@@ -52,7 +54,8 @@ type Client struct {
 	password    string
 	totpKey     []byte
 	trustedHost string
-	transport   *http.Transport
+	dialContext func(ctx context.Context, network, address string) (net.Conn, error)
+	tlsConfig   func() *tls.Config
 
 	now  func() time.Time
 	wait func(ctx context.Context, delay time.Duration) error
@@ -73,14 +76,10 @@ func NewClient(options Options) (*Client, error) {
 		username:    options.Username,
 		password:    options.Password,
 		trustedHost: options.TrustedHost,
-		transport: &http.Transport{
-			DialContext:         options.DialContext,
-			TLSClientConfig:     options.TLSConfig,
-			TLSHandshakeTimeout: 10 * time.Second,
-			IdleConnTimeout:     30 * time.Second,
-		},
-		now:  time.Now,
-		wait: sleep,
+		dialContext: options.DialContext,
+		tlsConfig:   options.TLSConfig,
+		now:         time.Now,
+		wait:        sleep,
 	}
 	if options.TOTPSecret != "" {
 		key, err := decodeTOTPSecret(options.TOTPSecret)
@@ -108,7 +107,6 @@ func sleep(ctx context.Context, delay time.Duration) error {
 func (c *Client) Login(ctx context.Context, authorizationURL string) error {
 	c.access.Lock()
 	defer c.access.Unlock()
-	defer c.transport.CloseIdleConnections()
 
 	target, err := url.Parse(authorizationURL)
 	if err != nil {
@@ -122,8 +120,17 @@ func (c *Client) Login(ctx context.Context, authorizationURL string) error {
 	if err != nil {
 		return err
 	}
+	transport := &http.Transport{
+		DialContext:         c.dialContext,
+		TLSHandshakeTimeout: 10 * time.Second,
+		IdleConnTimeout:     30 * time.Second,
+	}
+	if c.tlsConfig != nil {
+		transport.TLSClientConfig = c.tlsConfig()
+	}
+	defer transport.CloseIdleConnections()
 	httpClient := &http.Client{
-		Transport:     c.transport,
+		Transport:     transport,
 		Jar:           jar,
 		Timeout:       requestTimeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
