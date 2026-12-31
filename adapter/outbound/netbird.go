@@ -85,6 +85,11 @@ type NetBirdOption struct {
 	ReportModel        string `proxy:"report-model,omitempty"`
 	ReportManufacturer string `proxy:"report-manufacturer,omitempty"`
 
+	ReportOS            string `proxy:"report-os,omitempty"`
+	ReportArch          string `proxy:"report-arch,omitempty"`
+	ReportOSVersion     string `proxy:"report-os-version,omitempty"`
+	ReportKernelVersion string `proxy:"report-kernel-version,omitempty"`
+
 	ClientAppName        string `proxy:"client-app-name,omitempty"`
 	ClientAppVersion     string `proxy:"client-app-version,omitempty"`
 	ClientNetbirdVersion string `proxy:"client-netbird-version,omitempty"`
@@ -107,6 +112,11 @@ func (o NetBirdOption) clientOptions() (options netbird.Options, err error) {
 		ProductName:  o.ReportModel,
 		Manufacturer: o.ReportManufacturer,
 
+		GoOS:          o.ReportOS,
+		Platform:      o.ReportArch,
+		OSVersion:     o.ReportOSVersion,
+		KernelVersion: o.ReportKernelVersion,
+
 		AppName:        o.ClientAppName,
 		AppVersion:     o.ClientAppVersion,
 		NetbirdVersion: o.ClientNetbirdVersion,
@@ -116,6 +126,11 @@ func (o NetBirdOption) clientOptions() (options netbird.Options, err error) {
 		if options.AppVersion == "" {
 			options.AppVersion = C.Version
 		}
+	}
+	switch o.ReportOS {
+	case "", "darwin", "linux", "windows", "android", "ios", "freebsd":
+	default:
+		return options, fmt.Errorf("invalid netbird report-os %q; expected darwin, linux, windows, android, ios or freebsd", o.ReportOS)
 	}
 	if o.ReportMAC != "" {
 		mac, err := net.ParseMAC(o.ReportMAC)

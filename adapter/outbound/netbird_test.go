@@ -46,6 +46,10 @@ func TestNetBirdClientOptions(t *testing.T) {
 		"report-mac":             "02-00-00-00-00-AB",
 		"report-model":           "Model1,1",
 		"report-manufacturer":    "Vendor",
+		"report-os":              "linux",
+		"report-arch":            "arm64",
+		"report-os-version":      "24.10",
+		"report-kernel-version":  "6.8.0",
 		"client-app-name":        "app",
 		"client-app-version":     "1.2",
 		"client-netbird-version": "0.90.0",
@@ -63,6 +67,10 @@ func TestNetBirdClientOptions(t *testing.T) {
 		ReportMAC:      "02:00:00:00:00:ab",
 		ProductName:    "Model1,1",
 		Manufacturer:   "Vendor",
+		GoOS:           "linux",
+		Platform:       "arm64",
+		OSVersion:      "24.10",
+		KernelVersion:  "6.8.0",
 		AppName:        "app",
 		AppVersion:     "1.2",
 		NetbirdVersion: "0.90.0",
@@ -78,6 +86,8 @@ func TestNetBirdClientOptionsDefaults(t *testing.T) {
 	// Empty means that the library reports the real values of this machine.
 	require.Empty(t, options.SerialNumber)
 	require.Empty(t, options.ReportMAC)
+	require.Empty(t, options.GoOS)
+	require.Empty(t, options.OSVersion)
 	require.Empty(t, options.NetbirdVersion)
 
 	// The version of mihomo must not be attributed to another application.
@@ -90,6 +100,7 @@ func TestNetBirdRejectsInvalidOptions(t *testing.T) {
 	for name, change := range map[string]func(*NetBirdOption){
 		"no management url":     func(o *NetBirdOption) { o.ManagementURL = "" },
 		"management url scheme": func(o *NetBirdOption) { o.ManagementURL = "netbird.example.com:8443" },
+		"os":                    func(o *NetBirdOption) { o.ReportOS = "macOS" },
 		"mac":                   func(o *NetBirdOption) { o.ReportMAC = "nope" },
 		"pre-shared key":        func(o *NetBirdOption) { o.PreSharedKey = "c2hvcnQ=" },
 		"post quantum":          func(o *NetBirdOption) { o.PostQuantum = "yes" },

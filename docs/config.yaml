@@ -1462,6 +1462,11 @@ proxies: # socks5
     # report-mac: ""
     # report-model: ""
     # report-manufacturer: ""
+    # 上报的系统信息，留空时读取本机真实值，随系统升级自动变化
+    # report-os: darwin # darwin / linux / windows / android / ios / freebsd；和本机不同时，下面两个版本号不再读取本机的值，需要一并填写
+    # report-arch: arm64
+    # report-os-version: "15.5" # 版本号要加引号，否则 15.10 会变成 15.1
+    # report-kernel-version: "24.5.0"
     # 上报的客户端标识，留空时为 mihomo 自身的名称和版本；client-netbird-version 是兼容的 NetBird 协议版本
     # client-app-name: ""
     # client-app-version: ""

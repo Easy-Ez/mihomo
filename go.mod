@@ -170,4 +170,4 @@ require (
 // for https://github.com/golang/protobuf/issues/1704
 replace google.golang.org/protobuf => github.com/metacubex/protobuf-go v0.0.0-20260306035419-7ceee0674686
 
-replace github.com/sagernet/sing-netbird => github.com/Easy-Ez/sing-netbird v0.0.0-20261231094133-952ac17576a8
+replace github.com/sagernet/sing-netbird => github.com/Easy-Ez/sing-netbird v0.0.0-20261231103859-d1f47792bc81
